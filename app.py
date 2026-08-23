@@ -40,12 +40,21 @@ def clean_workdir():
     os.makedirs(WORKDIR, exist_ok=True)
 
 
+def get_deno_path():
+    try:
+        import deno
+        return deno.find_deno_bin()
+    except Exception:
+        return None
+
+
 def download_video(url):
     out_path = os.path.join(WORKDIR, "source.mp4")
-    cmd = [
-        "yt-dlp", "-f", "best[ext=mp4]/best",
-        "-o", out_path, url
-    ]
+    cmd = ["yt-dlp", "-f", "best[ext=mp4]/best"]
+    deno_path = get_deno_path()
+    if deno_path:
+        cmd += ["--js-runtimes", f"deno:{deno_path}"]
+    cmd += ["-o", out_path, url]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0 or not os.path.exists(out_path):
         raise RuntimeError(f"Video download nahi ho saka:\n{result.stderr[-800:]}")
