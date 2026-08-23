@@ -17,13 +17,13 @@ st.caption("YouTube link paste karein, AI khud hook/trending/story-telling parts
 with st.sidebar:
     st.header("⚙️ Settings")
     st.markdown(
-        "**Groq API Key chahiye (FREE)**\n\n"
-        "1. [console.groq.com](https://console.groq.com/keys) pe jayein\n"
-        "2. Free sign up karein (credit card nahi chahiye)\n"
+        "**Gemini API Key chahiye (FREE)**\n\n"
+        "1. [aistudio.google.com/apikey](https://aistudio.google.com/apikey) pe jayein\n"
+        "2. Apne Gmail/Google account se sign in karein (jo already login hai)\n"
         "3. 'Create API Key' pe click karein\n"
         "4. Neeche paste karein"
     )
-    groq_key = st.text_input("Groq API Key", type="password")
+    groq_key = st.text_input("Gemini API Key", type="password")
     num_clips = st.slider("Kitni clips chahiye?", 1, 10, 5)
     clip_len_hint = st.select_slider(
         "Clip ki length", options=["Chhoti (15-30s)", "Medium (30-60s)", "Lambi (60-90s)"], value="Medium (30-60s)"
@@ -59,32 +59,8 @@ def extract_audio(video_path):
     return audio_path
 
 
-def transcribe_with_groq(audio_path, api_key):
-    url = "https://api.groq.com/openai/v1/audio/transcriptions"
-    headers = {"Authorization": f"Bearer {api_key}"}
-    with open(audio_path, "rb") as f:
-        files = {"file": (os.path.basename(audio_path), f, "audio/mpeg")}
-        data = {"model": "whisper-large-v3", "response_format": "verbose_json"}
-        resp = requests.post(url, headers=headers, files=files, data=data, timeout=300)
-    if resp.status_code != 200:
-        raise RuntimeError(f"Transcription fail hui: {resp.text[:500]}")
-    return resp.json()
-
-
-def build_transcript_text(transcript_json):
-    segments = transcript_json.get("segments", [])
-    lines = []
-    for seg in segments:
-        start = round(seg["start"], 1)
-        end = round(seg["end"], 1)
-        text = seg["text"].strip()
-        lines.append(f"[{start}s - {end}s] {text}")
-    return "\n".join(lines), segments
-
-
-def find_highlights_with_groq(transcript_text, api_key, n_clips, length_hint):
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+def transcribe_and_find_highlights_with_gemini(audio_path, api_key, n_clips, length_hint):
+    import base64
 
     length_map = {
         "Chhoti (15-30s)": "15 to 30 seconds",
@@ -93,33 +69,39 @@ def find_highlights_with_groq(transcript_text, api_key, n_clips, length_hint):
     }
     target_len = length_map.get(length_hint, "30 to 60 seconds")
 
-    system_prompt = (
+    with open(audio_path, "rb") as f:
+        audio_b64 = base64.b64encode(f.read()).decode("utf-8")
+
+    prompt = (
         "You are an expert short-form video editor who finds viral-worthy moments in long videos "
-        "for platforms like TikTok, YouTube Shorts, and Instagram Reels. You are analyzing a timestamped "
-        "transcript. Identify the strongest self-contained moments: strong hooks (opening lines that grab "
-        "attention), emotional or surprising story beats, punchy statements, or trending/quotable moments. "
-        "Each clip must make sense on its own without extra context."
-    )
-    user_prompt = (
-        f"Here is a timestamped transcript:\n\n{transcript_text}\n\n"
+        "for platforms like TikTok, YouTube Shorts, and Instagram Reels. Listen to this full audio "
+        "carefully and identify the strongest self-contained moments: strong hooks (opening lines that "
+        "grab attention), emotional or surprising story beats, punchy statements, or trending/quotable "
+        "moments. Each clip must make sense on its own without extra context.\n\n"
         f"Pick the {n_clips} best moments for short clips. Each clip should be roughly {target_len} long. "
+        "Give exact start and end timestamps in seconds from the beginning of the audio.\n\n"
         "Respond ONLY with valid JSON, no markdown, no explanation, in this exact format:\n"
         '{"clips": [{"start": 12.5, "end": 45.0, "title": "short catchy title", "reason": "why this hooks viewers"}]}'
     )
 
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.0-flash:generateContent?key={api_key}"
+    )
     payload = {
-        "model": "llama-3.3-70b-versatile",
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": 0.4,
+        "contents": [{
+            "parts": [
+                {"inline_data": {"mime_type": "audio/mp3", "data": audio_b64}},
+                {"text": prompt},
+            ]
+        }],
+        "generationConfig": {"temperature": 0.4},
     }
-    resp = requests.post(url, headers=headers, json=payload, timeout=120)
+    resp = requests.post(url, json=payload, timeout=300)
     if resp.status_code != 200:
         raise RuntimeError(f"AI analysis fail hui: {resp.text[:500]}")
 
-    content = resp.json()["choices"][0]["message"]["content"].strip()
+    content = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
     content = content.replace("```json", "").replace("```", "").strip()
     data = json.loads(content)
     return data.get("clips", [])
@@ -146,7 +128,7 @@ if go:
     if not url.strip():
         st.error("Pehle YouTube link daalein.")
     elif not groq_key.strip():
-        st.error("Pehle sidebar mein apni free Groq API key daalein.")
+        st.error("Pehle sidebar mein apni free Gemini API key daalein.")
     else:
         clean_workdir()
         try:
@@ -155,12 +137,8 @@ if go:
                 status.update(label="Audio nikala ja raha hai...")
                 audio_path = extract_audio(video_path)
 
-                status.update(label="AI transcript bana raha hai (Groq Whisper)...")
-                transcript_json = transcribe_with_groq(audio_path, groq_key)
-                transcript_text, segments = build_transcript_text(transcript_json)
-
-                status.update(label="AI hook/trending moments dhoond raha hai...")
-                clips = find_highlights_with_groq(transcript_text, groq_key, num_clips, clip_len_hint)
+                status.update(label="AI audio sun kar hook/trending moments dhoond raha hai...")
+                clips = transcribe_and_find_highlights_with_gemini(audio_path, groq_key, num_clips, clip_len_hint)
 
                 if not clips:
                     status.update(label="Koi clip nahi mil saki.", state="error")
@@ -190,4 +168,4 @@ if go:
             st.error(f"Kuch masla ho gaya: {e}")
 
 st.markdown("---")
-st.caption("Made with yt-dlp + ffmpeg + Groq (free Whisper & Llama). Sirf apne ya permission-wale videos pe use karein.")
+st.caption("Made with yt-dlp + ffmpeg + Google Gemini (free tier). Sirf apne ya permission-wale videos pe use karein.")
